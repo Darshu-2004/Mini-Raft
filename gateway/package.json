@@ -1,0 +1,13 @@
+{
+  "name": "raft-gateway",
+  "version": "1.0.0",
+  "description": "WebSocket gateway for distributed drawing board",
+  "dependencies": {
+    "express": "^4.18.2",
+    "ws": "^8.14.2",
+    "axios": "^1.6.2"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.2"
+  }
+}

@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Distributed Drawing Board — Mini-RAFT</title>
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0d1117;
+      color: #e6edf3;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Header ── */
+    header {
+      background: #161b22;
+      border-bottom: 1px solid #30363d;
+      padding: 8px 16px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      z-index: 10;
+    }
+    .brand { font-size: 0.95rem; font-weight: 700; color: #58a6ff; white-space: nowrap; }
+    .brand span { color: #f85149; }
+
+    .toolbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; flex: 1; }
+    .ctrl-group { display: flex; align-items: center; gap: 6px; }
+    .ctrl-group label { font-size: 0.75rem; color: #8b949e; }
+
+    input[type="color"] {
+      width: 34px; height: 26px;
+      border: 1px solid #30363d; border-radius: 4px;
+      cursor: pointer; background: none; padding: 1px;
+    }
+    input[type="range"] { width: 80px; accent-color: #58a6ff; }
+    .size-val { font-size: 0.75rem; color: #8b949e; min-width: 14px; }
+
+    .btn {
+      padding: 5px 12px; border: none; border-radius: 6px;
+      cursor: pointer; font-size: 0.78rem; font-weight: 600;
+      transition: opacity 0.15s;
+    }
+    .btn:hover { opacity: 0.85; }
+    .btn-clear  { background: #f85149; color: #fff; }
+    .btn-undo   { background: #30363d; color: #e6edf3; }
+
+    .colors-row { display: flex; gap: 5px; }
+    .swatch {
+      width: 20px; height: 20px; border-radius: 50%;
+      cursor: pointer; border: 2px solid transparent;
+      transition: border-color 0.1s;
+    }
+    .swatch.active { border-color: #fff; }
+
+    /* ── Connection badge ── */
+    .conn-badge {
+      display: flex; align-items: center; gap: 5px;
+      font-size: 0.75rem; margin-left: auto;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #f85149; }
+    .dot.on { background: #3fb950; animation: pulse 2s infinite; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: 0.5; }
+    }
+
+    /* ── Main layout ── */
+    main { display: flex; flex: 1; overflow: hidden; }
+
+    #canvas-wrap {
+      flex: 1; background: #ffffff; position: relative; overflow: hidden;
+    }
+    canvas {
+      display: block; cursor: crosshair; touch-action: none;
+    }
+
+    /* ── Sidebar ── */
+    #sidebar {
+      width: 210px;
+      background: #161b22;
+      border-left: 1px solid #30363d;
+      display: flex; flex-direction: column;
+      overflow: hidden;
+    }
+
+    .sidebar-section { padding: 10px 12px; }
+    .sidebar-section + .sidebar-section { border-top: 1px solid #21262d; }
+
+    .section-title {
+      font-size: 0.7rem; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 1px;
+      color: #8b949e; margin-bottom: 8px;
+    }
+
+    /* Node cards */
+    .node-card {
+      background: #0d1117;
+      border-radius: 6px; padding: 8px 10px;
+      margin-bottom: 6px;
+      border-left: 3px solid #30363d;
+      font-size: 0.72rem;
+    }
+    .node-card.leader    { border-left-color: #ffd700; }
+    .node-card.follower  { border-left-color: #3fb950; }
+    .node-card.candidate { border-left-color: #f0883e; }
+    .node-card.unreachable { border-left-color: #f85149; opacity: 0.55; }
+
+    .node-head {
+      display: flex; align-items: center;
+      justify-content: space-between; margin-bottom: 4px;
+    }
+    .node-name { font-weight: 700; color: #e6edf3; }
+    .role-pill {
+      font-size: 0.6rem; font-weight: 700;
+      padding: 1px 5px; border-radius: 8px;
+      text-transform: uppercase;
+    }
+    .pill-leader    { background: #ffd700; color: #000; }
+    .pill-follower  { background: #3fb950; color: #000; }
+    .pill-candidate { background: #f0883e; color: #000; }
+    .pill-dead      { background: #f85149; color: #fff; }
+
+    .node-stat { color: #8b949e; line-height: 1.65; }
+
+    /* Event log */
+    #event-log-wrap {
+      flex: 1; overflow-y: auto; padding: 0 12px 10px;
+    }
+    .ev-item {
+      font-size: 0.68rem; color: #7d8590;
+      font-family: 'SFMono-Regular', Consolas, monospace;
+      line-height: 1.5;
+      padding: 2px 0;
+      border-bottom: 1px solid #21262d;
+    }
+    .ev-item.highlight { color: #58a6ff; }
+    .ev-item.warn { color: #f0883e; }
+
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #30363d; border-radius: 2px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="brand">Drawing Board <span>RAFT</span></div>
+
+  <div class="toolbar">
+    <div class="ctrl-group colors-row" id="swatches"></div>
+
+    <div class="ctrl-group">
+      <label>Custom</label>
+      <input type="color" id="colorPicker" value="#f85149">
+    </div>
+
+    <div class="ctrl-group">
+      <label>Size</label>
+      <input type="range" id="brushSize" min="1" max="24" value="4">
+      <span class="size-val" id="sizeLabel">4</span>
+    </div>
+
+    <button class="btn btn-clear" onclick="clearCanvas()">Clear</button>
+  </div>
+
+  <div class="conn-badge">
+    <div class="dot" id="dot"></div>
+    <span id="connLabel">Connecting…</span>
+  </div>
+</header>
+
+<main>
+  <div id="canvas-wrap">
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <div id="sidebar">
+    <div class="sidebar-section">
+      <div class="section-title">RAFT Cluster</div>
+      <div id="cluster-status"><div class="node-stat">Loading…</div></div>
+    </div>
+
+    <div class="sidebar-section" style="flex:1; display:flex; flex-direction:column; overflow:hidden; padding-bottom:0">
+      <div class="section-title">Events</div>
+      <div id="event-log-wrap">
+        <div id="event-log"></div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+// ── Palette ──────────────────────────────────────────────────
+const PALETTE = ['#f85149','#f0883e','#ffd700','#3fb950',
+                 '#58a6ff','#bc8cff','#ffffff','#0d1117'];
+
+let currentColor = PALETTE[0];
+let brushSize    = 4;
+
+const swatchContainer = document.getElementById('swatches');
+PALETTE.forEach(c => {
+  const el = document.createElement('div');
+  el.className = 'swatch' + (c === currentColor ? ' active' : '');
+  el.style.background = c;
+  el.style.border = c === '#0d1117' ? '2px solid #30363d' : '';
+  el.onclick = () => { currentColor = c; syncSwatches(c); };
+  swatchContainer.appendChild(el);
+});
+
+function syncSwatches(c) {
+  document.querySelectorAll('.swatch').forEach((el, i) => {
+    el.classList.toggle('active', PALETTE[i] === c);
+  });
+  document.getElementById('colorPicker').value = c;
+}
+
+document.getElementById('colorPicker').addEventListener('input', e => {
+  currentColor = e.target.value;
+  document.querySelectorAll('.swatch').forEach(el => el.classList.remove('active'));
+});
+
+document.getElementById('brushSize').addEventListener('input', e => {
+  brushSize = parseInt(e.target.value);
+  document.getElementById('sizeLabel').textContent = brushSize;
+});
+
+// ── Canvas ───────────────────────────────────────────────────
+const canvas = document.getElementById('canvas');
+const ctx    = canvas.getContext('2d');
+const wrap   = document.getElementById('canvas-wrap');
+
+function resizeCanvas() {
+  const r = wrap.getBoundingClientRect();
+  // Preserve drawing
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  canvas.width  = r.width;
+  canvas.height = r.height;
+  ctx.putImageData(img, 0, 0);
+}
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+let drawing = false;
+let lx = 0, ly = 0;
+
+function pos(e) {
+  const r = canvas.getBoundingClientRect();
+  const src = e.touches ? e.touches[0] : e;
+  return { x: src.clientX - r.left, y: src.clientY - r.top };
+}
+
+function drawSeg(from, to, color, width) {
+  ctx.beginPath();
+  ctx.moveTo(from.x, from.y);
+  ctx.lineTo(to.x,   to.y);
+  ctx.strokeStyle = color;
+  ctx.lineWidth   = width;
+  ctx.lineCap     = 'round';
+  ctx.lineJoin    = 'round';
+  ctx.stroke();
+}
+
+function startDraw(e) {
+  e.preventDefault();
+  drawing = true;
+  const p = pos(e);
+  lx = p.x; ly = p.y;
+}
+
+function moveDraw(e) {
+  e.preventDefault();
+  if (!drawing) return;
+  const p = pos(e);
+  const stroke = { from: { x: lx, y: ly }, to: p, color: currentColor, width: brushSize };
+  drawSeg(stroke.from, stroke.to, stroke.color, stroke.width);
+  sendStroke(stroke);
+  lx = p.x; ly = p.y;
+}
+
+function stopDraw(e) { e.preventDefault(); drawing = false; }
+
+canvas.addEventListener('mousedown',  startDraw);
+canvas.addEventListener('mousemove',  moveDraw);
+canvas.addEventListener('mouseup',    stopDraw);
+canvas.addEventListener('mouseleave', stopDraw);
+canvas.addEventListener('touchstart', startDraw, { passive: false });
+canvas.addEventListener('touchmove',  moveDraw,  { passive: false });
+canvas.addEventListener('touchend',   stopDraw,  { passive: false });
+
+function clearCanvas() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  addEvent('Canvas cleared locally', 'warn');
+}
+
+// ── WebSocket ────────────────────────────────────────────────
+let ws, reconnTimer;
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}`);
+
+  ws.onopen  = ()  => { setConn(true);  addEvent('Connected to gateway', 'highlight'); };
+  ws.onclose = ()  => { setConn(false); addEvent('Disconnected — retrying…', 'warn'); reconnTimer = setTimeout(connect, 2000); };
+  ws.onerror = ()  => ws.close();
+  ws.onmessage = e => handleMsg(JSON.parse(e.data));
+}
+
+function setConn(on) {
+  document.getElementById('dot').classList.toggle('on', on);
+  document.getElementById('connLabel').textContent = on ? 'Connected' : 'Disconnected';
+}
+
+function handleMsg(msg) {
+  if (msg.type === 'init') {
+    (msg.strokes || []).forEach(s => s && s.from && drawSeg(s.from, s.to, s.color, s.width));
+    addEvent(`Loaded ${(msg.strokes || []).length} strokes from RAFT log`, 'highlight');
+  } else if (msg.type === 'stroke') {
+    drawSeg(msg.stroke.from, msg.stroke.to, msg.stroke.color, msg.stroke.width);
+  } else if (msg.type === 'leader-change') {
+    addEvent(`New leader: ${msg.leaderId}`, 'highlight');
+  }
+}
+
+function sendStroke(stroke) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'stroke', stroke }));
+  }
+}
+
+// ── Events sidebar ───────────────────────────────────────────
+const MAX_EVENTS = 30;
+const evItems = [];
+
+function addEvent(text, cls = '') {
+  const t = new Date().toLocaleTimeString('en', { hour12: false });
+  evItems.unshift({ text: `${t} ${text}`, cls });
+  if (evItems.length > MAX_EVENTS) evItems.pop();
+  renderEvents();
+}
+
+function renderEvents() {
+  document.getElementById('event-log').innerHTML =
+    evItems.map(e => `<div class="ev-item ${e.cls}">${e.text}</div>`).join('');
+}
+
+// ── Cluster status ───────────────────────────────────────────
+async function pollCluster() {
+  try {
+    const res   = await fetch('/cluster-status');
+    const nodes = await res.json();
+    renderCluster(nodes);
+  } catch {}
+}
+
+function renderCluster(nodes) {
+  const map = {
+    leader:      'pill-leader',
+    follower:    'pill-follower',
+    candidate:   'pill-candidate',
+    unreachable: 'pill-dead'
+  };
+  document.getElementById('cluster-status').innerHTML = nodes.map(n => {
+    const role      = n.error ? 'unreachable' : (n.role || 'follower');
+    const pillClass = map[role] || 'pill-dead';
+    const stats     = n.error
+      ? '<div class="node-stat">Unreachable</div>'
+      : `<div class="node-stat">
+           Term: <b>${n.term}</b> &nbsp; Log: <b>${n.logLength}</b><br>
+           Commit: <b>${n.commitIndex}</b>
+         </div>`;
+    return `
+      <div class="node-card ${role}">
+        <div class="node-head">
+          <span class="node-name">${n.id}</span>
+          <span class="role-pill ${pillClass}">${role}</span>
+        </div>
+        ${stats}
+      </div>`;
+  }).join('');
+}
+
+// ── Boot ─────────────────────────────────────────────────────
+connect();
+setConn(false);
+pollCluster();
+setInterval(pollCluster, 1000);
+</script>
+</body>
+</html>

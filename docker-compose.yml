@@ -1,0 +1,108 @@
+# ── Network ─────────────────────────────────────────────────────────────────
+networks:
+  raft-net:
+    driver: bridge
+
+# ── Services ────────────────────────────────────────────────────────────────
+services:
+
+  # ── Replica 1 ────────────────────────────────────────────────────────────
+  replica1:
+    build:
+      context: ./replica-base
+    container_name: replica1
+    volumes:
+      - ./replica1:/app/src       # bind-mount → nodemon hot-reloads on edit
+    environment:
+      - REPLICA_ID=replica1
+      - PORT=4001
+      - PEERS=replica2:4002,replica3:4003
+      - GATEWAY_URL=http://gateway:3000
+    ports:
+      - "4001:4001"               # exposed for direct debugging
+    networks:
+      - raft-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4001/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  # ── Replica 2 ────────────────────────────────────────────────────────────
+  replica2:
+    build:
+      context: ./replica-base
+    container_name: replica2
+    volumes:
+      - ./replica2:/app/src
+    environment:
+      - REPLICA_ID=replica2
+      - PORT=4002
+      - PEERS=replica1:4001,replica3:4003
+      - GATEWAY_URL=http://gateway:3000
+    ports:
+      - "4002:4002"
+    networks:
+      - raft-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4002/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  # ── Replica 3 ────────────────────────────────────────────────────────────
+  replica3:
+    build:
+      context: ./replica-base
+    container_name: replica3
+    volumes:
+      - ./replica3:/app/src
+    environment:
+      - REPLICA_ID=replica3
+      - PORT=4003
+      - PEERS=replica1:4001,replica2:4002
+      - GATEWAY_URL=http://gateway:3000
+    ports:
+      - "4003:4003"
+    networks:
+      - raft-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4003/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  # ── Gateway ──────────────────────────────────────────────────────────────
+  gateway:
+    build:
+      context: ./gateway
+    container_name: gateway
+    volumes:
+      - ./frontend:/app/frontend  # serve frontend from bind-mount
+    environment:
+      - PORT=3000
+      - REPLICA_URLS=http://replica1:4001,http://replica2:4002,http://replica3:4003
+    ports:
+      - "3000:3000"               # HTTP + WebSocket (same port via upgrade)
+    networks:
+      - raft-net
+    depends_on:
+      replica1:
+        condition: service_healthy
+      replica2:
+        condition: service_healthy
+      replica3:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
